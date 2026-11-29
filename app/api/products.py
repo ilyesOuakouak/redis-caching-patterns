@@ -1,9 +1,13 @@
+import uuid
+import asyncio
 from fastapi import HTTPException, APIRouter, Depends, Path
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
-from app.core.cache import get_redis, product_cache_key, CACHE_TTL_SECONDS, CACHE_NOT_FOUND, CACHE_NOT_FOUND_TTL_SECONDS
+from app.core.cache import get_redis, product_cache_key, CACHE_TTL_SECONDS, CACHE_NOT_FOUND, \
+    CACHE_NOT_FOUND_TTL_SECONDS, product_lock_key, LOCK_TTL_MS, release_lock, LOCK_MAX_WAIT_SECONDS, \
+    LOCK_WAIT_STEP_SECONDS
 from app.repositories.product import get_product_from_db, update_product_in_db
 from app.schemas.product import ProductRead, ProductUpdate
 
@@ -27,17 +31,39 @@ async def get_product(
     if cached is not None:
         return ProductRead.model_validate_json(cached)
 
-    product = await get_product_from_db(session, product_id)
+    lock_key = product_lock_key(product_id)
+    token = str(uuid.uuid4())
+    print('unique token generated', token)
 
-    if product is None:
-        await redis.set(key, CACHE_NOT_FOUND, ex=CACHE_NOT_FOUND_TTL_SECONDS)
-        raise HTTPException(status_code=404, detail="Product not found")
+    acquired = await redis.set(lock_key, token, nx=True, px=LOCK_TTL_MS)
 
-    product_read = ProductRead.model_validate(product)
+    if acquired:
+        try:
+            product = await get_product_from_db(session, product_id)
 
-    await redis.set(key, product_read.model_dump_json(), ex=CACHE_TTL_SECONDS)
+            if product is None:
+                await redis.set(key, CACHE_NOT_FOUND, ex=CACHE_NOT_FOUND_TTL_SECONDS)
+                raise HTTPException(status_code=404, detail="Product not found")
 
-    return product_read
+            product_read = ProductRead.model_validate(product)
+
+            await redis.set(key, product_read.model_dump_json(), ex=CACHE_TTL_SECONDS)
+
+            return product_read
+        finally:
+            await release_lock(redis, lock_key, token)
+
+    for _ in range(int(LOCK_MAX_WAIT_SECONDS / LOCK_WAIT_STEP_SECONDS)):
+        await asyncio.sleep(LOCK_WAIT_STEP_SECONDS)
+        cached = await redis.get(key)
+
+        if cached == CACHE_NOT_FOUND:
+            raise HTTPException(status_code=404, detail="Product not found")
+
+        if cached is not None:
+            return ProductRead.model_validate_json(cached)
+
+    raise HTTPException(status_code=503, detail="Product is being loaded, try again")
 
 @router.put("/{product_id}", response_model=ProductRead)
 async def put_product(

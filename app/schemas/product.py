@@ -13,6 +13,7 @@ class ProductRead(BaseModel):
     price: Decimal
     created_at: datetime
 
+
 class ProductUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     description: str | None

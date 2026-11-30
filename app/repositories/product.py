@@ -12,7 +12,10 @@ async def get_product_from_db(session: AsyncSession, product_id: int) -> Product
 
     return await session.get(Product, product_id)
 
-async def update_product_in_db(session: AsyncSession, product_id: int, data: ProductUpdate) -> Product | None:
+
+async def update_product_in_db(
+    session: AsyncSession, product_id: int, data: ProductUpdate
+) -> Product | None:
     product = await session.get(Product, product_id)
 
     if product is None:
@@ -25,5 +28,3 @@ async def update_product_in_db(session: AsyncSession, product_id: int, data: Pro
     await session.commit()
 
     return product
-
-

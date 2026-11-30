@@ -2,7 +2,13 @@ import asyncio
 import json
 
 
-from app.core.cache import CACHE_TTL_SECONDS, product_cache_key, CACHE_NOT_FOUND, CACHE_NOT_FOUND_TTL_SECONDS
+from app.core.cache import (
+    CACHE_TTL_SECONDS,
+    product_cache_key,
+    CACHE_NOT_FOUND,
+    CACHE_NOT_FOUND_TTL_SECONDS,
+    CACHE_TTL_JITTER_SECONDS,
+)
 from app.repositories import product as product_repo
 
 
@@ -19,7 +25,7 @@ async def test_first_call_is_a_miss_and_fills_the_cache(client, redis, product):
     assert json.loads(cached) == response.json()
 
     ttl = await redis.ttl(key)
-    assert 0 < ttl <= CACHE_TTL_SECONDS
+    assert 0 < ttl <= CACHE_TTL_SECONDS + CACHE_TTL_JITTER_SECONDS
 
 
 async def test_second_call_is_a_hit(client, product):
@@ -51,7 +57,10 @@ async def test_expired_key_causes_a_new_miss_and_refills_cache(client, redis, pr
     assert product_repo.db_reads == 2
     assert await redis.exists(key) == 1
 
-async def test_put_deletes_cache_key_and_next_get_returns_new_data(client, redis, product):
+
+async def test_put_deletes_cache_key_and_next_get_returns_new_data(
+    client, redis, product
+):
     key = product_cache_key(product.id)
 
     get_response_1 = await client.get(f"/products/{product.id}")
@@ -62,7 +71,7 @@ async def test_put_deletes_cache_key_and_next_get_returns_new_data(client, redis
     product_data = {
         "name": "Claude Code Agent",
         "price": "79.90",
-        "description": "Hi, this is the new update"
+        "description": "Hi, this is the new update",
     }
 
     put_response = await client.put(f"/products/{product.id}", json=product_data)
@@ -82,6 +91,7 @@ async def test_put_deletes_cache_key_and_next_get_returns_new_data(client, redis
     assert second_content["price"] == product_data["price"]
     assert second_content["description"] == product_data["description"]
 
+
 async def test_unknown_product_is_a_miss_and_caches_not_found(client, redis):
     unknown_product_id = 9999
     response = await client.get(f"/products/{unknown_product_id}")
@@ -89,14 +99,11 @@ async def test_unknown_product_is_a_miss_and_caches_not_found(client, redis):
     assert response.status_code == 404
     assert product_repo.db_reads == 1
 
-
     key = product_cache_key(unknown_product_id)
 
     assert await redis.get(key) == CACHE_NOT_FOUND
     ttl = await redis.ttl(key)
     assert 0 < ttl <= CACHE_NOT_FOUND_TTL_SECONDS
-
-
 
 
 async def test_second_call_for_unknown_product_is_a_negative_hit(client):
@@ -110,14 +117,3 @@ async def test_second_call_for_unknown_product_is_a_negative_hit(client):
     assert response_2.status_code == 404
     assert product_repo.db_reads == 1
     assert response_2.json() == {"detail": "Product not found"}
-
-
-
-
-
-
-
-
-
-
-

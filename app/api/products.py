@@ -5,9 +5,18 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
-from app.core.cache import get_redis, product_cache_key, CACHE_TTL_SECONDS, CACHE_NOT_FOUND, \
-    CACHE_NOT_FOUND_TTL_SECONDS, product_lock_key, LOCK_TTL_MS, release_lock, LOCK_MAX_WAIT_SECONDS, \
-    LOCK_WAIT_STEP_SECONDS
+from app.core.cache import (
+    get_redis,
+    product_cache_key,
+    CACHE_NOT_FOUND,
+    CACHE_NOT_FOUND_TTL_SECONDS,
+    product_lock_key,
+    LOCK_TTL_MS,
+    release_lock,
+    LOCK_MAX_WAIT_SECONDS,
+    LOCK_WAIT_STEP_SECONDS,
+    cache_ttl_with_jitter,
+)
 from app.repositories.product import get_product_from_db, update_product_in_db
 from app.schemas.product import ProductRead, ProductUpdate
 
@@ -33,7 +42,6 @@ async def get_product(
 
     lock_key = product_lock_key(product_id)
     token = str(uuid.uuid4())
-    print('unique token generated', token)
 
     acquired = await redis.set(lock_key, token, nx=True, px=LOCK_TTL_MS)
 
@@ -47,7 +55,9 @@ async def get_product(
 
             product_read = ProductRead.model_validate(product)
 
-            await redis.set(key, product_read.model_dump_json(), ex=CACHE_TTL_SECONDS)
+            await redis.set(
+                key, product_read.model_dump_json(), ex=cache_ttl_with_jitter()
+            )
 
             return product_read
         finally:
@@ -64,6 +74,7 @@ async def get_product(
             return ProductRead.model_validate_json(cached)
 
     raise HTTPException(status_code=503, detail="Product is being loaded, try again")
+
 
 @router.put("/{product_id}", response_model=ProductRead)
 async def put_product(
@@ -82,4 +93,3 @@ async def put_product(
     await redis.delete(key)
 
     return ProductRead.model_validate(product)
-

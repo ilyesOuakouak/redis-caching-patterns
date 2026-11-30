@@ -170,6 +170,20 @@ A counter, `db_reads`, goes up each time the app reads a product from PostgreSQL
 - **80 requests at the same time on an empty cache:** all 80 get a 200, and `db_reads == 1`. Without the lock, the same test gives 80. In this test the database read is slowed down to 300 ms, so that all 80 requests arrive while the first one is still reading.
 - **20 cached products:** every TTL is between 540 and 660 seconds, and they are not all the same.
 
-## Not handled yet
+## Known limitations
 
-If Redis goes down, requests fail with a 500 even though PostgreSQL is fine. The fix would be a short Redis timeout and a fallback to the database.
+- **Redis down:** if Redis is unreachable, requests fail with a 500 even though PostgreSQL is fine. Redis errors are not caught, and there is no timeout on Redis calls.
+- **Unreadable cache value:** if the value under `product:{id}` can't be parsed as a product (broken JSON, or a format from an older version of the schema), the request fails with a 500 instead of being treated as a miss.
+- **Stale value after a `PUT`:** deleting the key after the database update covers most cases, but one race is left. A `GET` that missed the cache can read the old row, then the `PUT` commits and deletes the key, then that `GET` writes the old row back into Redis. The old version then stays cached until its TTL runs out (about 10 minutes). The `PUT` doesn't take the lock, so the lock doesn't prevent this.
+- **Lock time vs wait time:** the lock lasts 5 seconds, but waiting requests give up after 1 second. If the database read takes longer than 1 second, the waiting requests get a 503 while the first request is still loading the product. This is a choice (fail fast instead of piling up), not an accident, but the two values should be tuned together.
+- **Redis client not closed:** the app creates one Redis client at import time and never closes it on shutdown.
+- **Test counter in app code:** `db_reads` is a global counter inside the repository, only there for the tests. It would be cleaner to count database reads from the tests (for example with `monkeypatch`), and a global counter doesn't work with several worker processes anyway.
+- **No CI:** the tests only run locally.
+
+## Next steps
+
+1. Catch Redis errors with a short timeout and fall back to PostgreSQL, so Redis being down only makes the app slower, not broken. Then do the same for an unreadable cache value: log it, delete the key, and read from the database.
+2. Close the stale-value race after a `PUT`: delete the key a second time shortly after the update, or store a version number with the cached value and refuse to write an older version.
+3. Add a FastAPI `lifespan` handler that closes the Redis client on shutdown.
+4. Move the read counter out of the app code and into the tests.
+5. Add a GitHub Actions workflow that starts PostgreSQL and Redis as services and runs `pytest` on every push and pull request.
